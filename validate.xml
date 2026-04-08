@@ -1,125 +1,89 @@
 <?xml version="1.0" encoding="UTF-8"?>
-
-<mule xmlns:http="http://www.mulesoft.org/schema/mule/http"
-      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
-      xmlns="http://www.mulesoft.org/schema/mule/core"
-      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
-      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-      xsi:schemaLocation="
-        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
-        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
-        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
-
-    <!-- ========================= -->
-    <!-- HTTP Listener -->
-    <!-- ========================= -->
-    <http:listener-config name="httpListener"
-                          doc:name="HTTP Listener">
-        <http:listener-connection host="0.0.0.0" port="8081"/>
-    </http:listener-config>
-
-    <!-- ========================= -->
-    <!-- Validate Endpoint -->
-    <!-- ========================= -->
-    <flow name="validate-flow">
-
-        <http:listener path="/validate"
-                       method="POST"
-                       config-ref="httpListener"/>
-
-        <ee:transform doc:name="Read Input">
-            <ee:message>
-                <ee:set-payload><![CDATA[%dw 2.0
-output application/java
----
-payload
-]]></ee:set-payload>
-            </ee:message>
-        </ee:transform>
-
-        <!-- Call comparison flow -->
-        <flow-ref name="compare-config-flow"/>
-
-    </flow>
-
-    <!-- ========================= -->
-    <!-- Compare Config Flow -->
-    <!-- ========================= -->
-    <flow name="compare-config-flow">
-
-        <!-- Extract Inputs -->
-        <set-variable variableName="platform" value="#[payload.platform]"/>
-        <set-variable variableName="api" value="#[payload.api]"/>
-        <set-variable variableName="nonprodEnv" value="#[payload.nonprodEnv]"/>
-        <set-variable variableName="prodEnv" value="#[payload.prodEnv]"/>
-
-        <!-- ================================= -->
-        <!-- Fetch NONPROD local-deployment.yml -->
-        <!-- ================================= -->
-        <http:request method="GET"
-                      url="https://raw.githubusercontent.com/org/hip-platform-config-nonprod/main/configs/#{vars.api}/local-deployment.yml"
-                      doc:name="Fetch NonProd YML">
-            <http:headers><![CDATA[
-                #[{
-                  "Authorization": "Bearer YOUR_GITHUB_TOKEN"
-                }]
-            ]]></http:headers>
-        </http:request>
-
-        <set-variable variableName="nonprodYaml" value="#[payload]"/>
-
-        <!-- ================================= -->
-        <!-- Fetch PROD local-deployment.yml -->
-        <!-- ================================= -->
-        <http:request method="GET"
-                      url="https://raw.githubusercontent.com/org/hip-platform-config-prod/main/configs/#{vars.api}/local-deployment.yml"
-                      doc:name="Fetch Prod YML">
-            <http:headers><![CDATA[
-                #[{
-                  "Authorization": "Bearer YOUR_GITHUB_TOKEN"
-                }]
-            ]]></http:headers>
-        </http:request>
-
-        <set-variable variableName="prodYaml" value="#[payload]"/>
-
-        <!-- ========================= -->
-        <!-- Compare YAML Logic -->
-        <!-- ========================= -->
-        <ee:transform doc:name="Compare YAML">
-            <ee:message>
-                <ee:set-payload><![CDATA[%dw 2.0
+<mule xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+     xmlns:http="http://www.mulesoft.org/schema/mule/http"
+     xmlns="http://www.mulesoft.org/schema/mule/core"
+     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+     xsi:schemaLocation="
+http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+<!-- HTTP Listener Config -->
+<http:listener-config name="HTTP_Listener_config">
+<http:listener-connection host="0.0.0.0" port="8081"/>
+</http:listener-config>
+<!-- ========================================= -->
+<!-- MAIN VALIDATE API -->
+<!-- ========================================= -->
+<flow name="validate-flow">
+<http:listener config-ref="HTTP_Listener_config" path="/validate" doc:name="Validate API"/>
+<!-- Step 1: Input Parameters -->
+<set-variable variableName="platform" value="#[attributes.queryParams.platform]"/>
+<set-variable variableName="api" value="#[attributes.queryParams.api]"/>
+<set-variable variableName="nonprodEnv" value="#[attributes.queryParams.nonprod]"/>
+<set-variable variableName="prodEnv" value="#[attributes.queryParams.prod]"/>
+<!-- Step 2: Assume YAML already fetched -->
+<!-- Replace these with your actual GitHub retrieval variables -->
+<set-variable variableName="nonProdYaml" value="#[vars.nonProdFileContent default 'publicurl: https://nphipeks.example.com\n timeout: 30']"/>
+<set-variable variableName="prodYaml" value="#[vars.prodFileContent default 'publicurl: https://phipeks.example.com\n timeout: 60']"/>
+<!-- Step 3: Call Compare Flow -->
+<flow-ref name="compare-yaml-flow"/>
+</flow>
+<!-- ========================================= -->
+<!-- COMPARE FLOW -->
+<!-- ========================================= -->
+<flow name="compare-yaml-flow">
+<!-- Convert YAML to JSON -->
+<ee:transform doc:name="YAML to JSON">
+<ee:message>
+<ee:set-payload><![CDATA[
+%dw 2.0
 output application/json
-
-var nonprod = read(vars.nonprodYaml, "application/yaml")
-var prod    = read(vars.prodYaml, "application/yaml")
-
-var nonprodUrl = nonprod.application.publicUrl
-var prodUrl    = prod.application.publicUrl
-
-fun normalizeUrl(url) =
-    (url splitBy "/") filter ($ != "nphipeks" and $ != "phipeks") joinBy "/"
-
 ---
 {
-    status: if (
-        normalizeUrl(nonprodUrl) != normalizeUrl(prodUrl)
-        and
-        (nonprodUrl contains "nphipeks")
-        and
-        (prodUrl contains "phipeks")
-    ) "PASS" else "FAIL",
-
-    differences: {
-        nonprodPublicUrl: nonprodUrl,
-        prodPublicUrl: prodUrl
-    }
+ nonprod: read(vars.nonProdYaml, "application/yaml"),
+ prod: read(vars.prodYaml, "application/yaml")
 }
-]]></ee:set-payload>
-            </ee:message>
-        </ee:transform>
-
-    </flow>
-
+               ]]></ee:set-payload>
+</ee:message>
+</ee:transform>
+<!-- Compare Logic -->
+<ee:transform doc:name="Compare YAMLs">
+<ee:message>
+<ee:set-payload><![CDATA[
+%dw 2.0
+output application/json
+var nonprod = payload.nonprod
+var prod = payload.prod
+fun normalizeUrl(url) =
+   (url default "") replace "nphipeks" with "phipeks"
+fun compareUrls(np, pr) =
+   normalizeUrl(np) == normalizeUrl(pr)
+fun compareObjects(obj1, obj2) =
+   (obj1 pluck ((value, key) ->
+       if (obj2[key] != value)
+       {
+           field: key,
+           nonprod: value,
+           prod: obj2[key]
+       }
+       else null
+   )) filter ($ != null)
+fun missingKeys(obj1, obj2) =
+   (obj1 pluck ((v,k) ->
+       if (!(k in obj2)) k else null
+   )) filter ($ != null)
+---
+{
+   differences: compareObjects(nonprod, prod),
+   missingInProd: missingKeys(nonprod, prod),
+   missingInNonProd: missingKeys(prod, nonprod),
+   urlMatch: compareUrls(
+       nonprod.publicurl,
+       prod.publicurl
+   )
+}
+               ]]></ee:set-payload>
+</ee:message>
+</ee:transform>
+</flow>
 </mule>
-``
